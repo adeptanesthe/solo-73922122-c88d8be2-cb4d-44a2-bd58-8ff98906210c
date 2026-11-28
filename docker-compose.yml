@@ -6,6 +6,10 @@ services:
       - "${PORT:-8000}:8000"
     environment:
       PYTHONUNBUFFERED: "1"
+      # 交收状态按试算单逐单落 JSON 快照；挂载命名卷后重启仍可接收原批次回执。
+      SETTLEMENT_DATA_DIR: /srv/data
+    volumes:
+      - settlement-data:/srv/data
     restart: unless-stopped
     healthcheck:
       test:
@@ -17,3 +21,6 @@ services:
       timeout: 3s
       start_period: 10s
       retries: 5
+
+volumes:
+  settlement-data:

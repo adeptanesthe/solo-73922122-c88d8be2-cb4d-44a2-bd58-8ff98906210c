@@ -271,3 +271,128 @@ class ReportRecordOut(BaseModel):
 class ReportHistoryOut(BaseModel):
     scenario_id: str
     reports: list[ReportRecordOut]
+
+
+# ---------------------------------------------------------------------------
+# 离线交收确认（锁定 / 送交 / 回执）
+# ---------------------------------------------------------------------------
+
+
+class LockSettlementInput(BaseModel):
+    """清算员锁定当前可行试算方案时填写的实缴补款。"""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"example": {"actual_top_up_cents": 20000}},
+    )
+
+    actual_top_up_cents: int = Field(
+        ge=0,
+        description=(
+            "实缴期初补款，整数分；允许低于试算建议额 minimum_top_up_cents，"
+            "不足的后果在批次送交时以钱券不足退回体现"
+        ),
+    )
+
+
+class ReceiptInput(BaseModel):
+    """银行 / 托管方对某一批次的回执（成功/失败）或冲正。"""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "receipt_id": "B1-BANK-001",
+                "party": "bank",
+                "kind": "outcome",
+                "outcome": "success",
+                "note": "银行扣款成功",
+            }
+        },
+    )
+
+    receipt_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description="回执号，发送方生成；同号同内容重报幂等，同号改内容退回",
+    )
+    party: Literal["bank", "custodian"] = Field(
+        description="bank=银行（现金侧），custodian=托管方（股票侧）"
+    )
+    kind: Literal["outcome", "reversal"] = Field(
+        description="outcome=成功/失败回执；reversal=冲正回执"
+    )
+    outcome: Literal["success", "failure"] | None = Field(
+        default=None, description="kind=outcome 时必填；reversal 时必须为 null"
+    )
+    note: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _check_outcome(self) -> "ReceiptInput":
+        if self.kind == "outcome" and self.outcome is None:
+            raise ValueError("kind=outcome 时必须给出 outcome（success/failure）")
+        if self.kind == "reversal" and self.outcome is not None:
+            raise ValueError("kind=reversal 时不得携带 outcome")
+        return self
+
+
+class LockedLegPlanOut(BaseModel):
+    leg_id: str
+    settled_lots: int
+
+
+class BatchPlanOut(BaseModel):
+    batch: int
+    cash_delta_cents: int = Field(description="该批现金净额：正为应收、负为应付")
+    shares_delta: int = Field(description="该批股票净额：正为应收、负为应交")
+    payable_cash_cents: int = Field(description="送交时占用的应付现金（>=0）")
+    deliverable_shares: int = Field(description="送交时占用的应交股票（>=0）")
+    required_parties: list[Literal["bank", "custodian"]] = Field(
+        description="净额非零、必须回报的一方或双方；净额为零的一方免回报"
+    )
+    leg_plans: list[LockedLegPlanOut]
+
+
+class ReceiptOut(BaseModel):
+    receipt_id: str
+    party: Literal["bank", "custodian"]
+    kind: Literal["outcome", "reversal"]
+    outcome: Literal["success", "failure"] | None
+    note: str | None
+    received_at: datetime
+
+
+class BatchSettlementOut(BaseModel):
+    batch: int
+    state: Literal["not_sent", "in_flight", "posted", "failed"]
+    sent_at: datetime | None
+    plan: BatchPlanOut
+    receipts: list[ReceiptOut]
+
+
+class SettlementOut(BaseModel):
+    status: Literal["open", "locked", "completed"] = Field(
+        description="open=未锁定；locked=已锁定且尚有批次在途；completed=两批均 posted/failed"
+    )
+    locked_at: datetime | None
+    suggested_top_up_cents: int | None = Field(
+        description="锁定时试算建议的最少期初补款"
+    )
+    actual_top_up_cents: int | None = Field(description="清算员实缴补款，可低于建议额")
+    funded_cash_cents: int | None = Field(description="期初现金 + 实缴补款")
+    opening_cash_cents: int
+    opening_shares: int
+    available_cash_cents: int = Field(
+        description="当前可用现金：已过账净额计入、在途占用扣除、在途应收不可动用"
+    )
+    available_shares: int = Field(description="当前可用股票，口径同现金")
+    reserved_cash_cents: int = Field(description="在途批次合计占用的应付现金")
+    reserved_shares: int = Field(description="在途批次合计占用的应交股票")
+    batches: list[BatchSettlementOut]
+
+
+class ReceiptAckOut(BaseModel):
+    stored: bool = Field(
+        description="true=新受理并留存；false=同号同内容重报，幂等未重复处理"
+    )
+    settlement: SettlementOut
